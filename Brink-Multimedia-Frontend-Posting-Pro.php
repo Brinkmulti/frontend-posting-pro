@@ -2,14 +2,14 @@
 /**
  * Plugin Name: Brink Multimedia Frontend Posting Pro
  * Description: Versie 5.17.3 - Klikbare kolomsortering (titel, ID, weergaven, adverteerder, verloopt op) toegevoegd aan de advertentietabel in het dashboard.
- * Version: 5.17.3
+ * Version: 5.18.2
  * Author: Brink Multimedia
  * Update URI: false
  */
 
 if (!defined('ABSPATH')) exit;
 
-define('BRINK_FP_VERSION', '5.17.3');
+define('BRINK_FP_VERSION', '5.18.2');
 define('BRINK_FP_DB_VERSION', '1.1');
 define('BRINK_FP_GITHUB_REPO', 'Brinkmulti/frontend-posting-pro');
 
@@ -319,7 +319,10 @@ function brink_ad_settings_init() {
     register_setting('brink_ad_advanced_group', 'brink_fp_weekly_digest_enabled'); // V5.17.3 - Wekelijkse digest-mail aan/uit
 
     // Openingstijden & Prijzen 
-    register_setting('brink_ad_openingstijden_group', 'brink_openingstijden_data');
+    register_setting('brink_ad_openingstijden_group', 'brink_openingstijden_data', array('sanitize_callback' => 'brink_fp_ot_sanitize'));
+    // V5.18.0 - Nieuwe prijzen vooruit klaarzetten met een ingangsdatum.
+    register_setting('brink_ad_openingstijden_nieuw_group', 'brink_openingstijden_nieuw', array('sanitize_callback' => 'brink_fp_ot_sanitize'));
+    register_setting('brink_ad_openingstijden_nieuw_group', 'brink_openingstijden_ingang', array('sanitize_callback' => 'brink_fp_ot_sanitize_ingang'));
 
     // Defaults inladen
     if (!get_option('mystique_ad_bg_color')) update_option('mystique_ad_bg_color', '#ffffff');
@@ -432,6 +435,12 @@ function brink_ad_handle_admin_actions() {
         // uitgevoerd kunnen worden.
         if (!isset($_GET['_wpnonce']) || !wp_verify_nonce($_GET['_wpnonce'], 'brink_admin_action')) {
             wp_die('Veiligheidscontrole mislukt: ongeldige of verlopen link. Ga terug naar het dashboard en probeer het opnieuw.', 'Beveiligingscontrole mislukt', array('response' => 403));
+        }
+
+        if ($action === 'ot_nieuw_weg') {
+            brink_fp_ot_nieuw_wissen();
+            wp_safe_redirect(admin_url('admin.php?page=brink-posting&tab=openingstijden&msg=ot_nieuw_weg#ot-nieuw'));
+            exit;
         }
 
         if ($action === 'reset_stats') {
@@ -664,42 +673,96 @@ function brink_render_openingstijden_tab() {
         .ot-btn-danger:hover { color: #ff0000; }
         .ot-btn-add-price { font-size: 12px; margin-top: 10px; display: inline-block; }
     </style>
-    <h3>Openingstijden en Prijzen Beheer</h3>
+    <?php
+    // FUNCTIONALITEIT (v5.18.0): nieuwe prijzen vooruit klaarzetten met een ingangsdatum.
+    $nieuw_json = get_option('brink_openingstijden_nieuw', '');
+    $ingang     = get_option('brink_openingstijden_ingang', '');
+    $heeft_nieuw = ('' !== $nieuw_json && '' !== $ingang);
+    $voorbeeld_url = '';
+    $prijspagina = brink_fp_ot_pagina_url();
+    if ($heeft_nieuw && $prijspagina) $voorbeeld_url = add_query_arg('brink_ot_voorbeeld', '1', $prijspagina);
+    ?>
+    <?php if (isset($_GET['msg']) && 'ot_nieuw_weg' === $_GET['msg']) echo '<div class="notice notice-success is-dismissible"><p>De klaargezette prijzen zijn verwijderd.</p></div>'; ?>
+    <h3>Huidige openingstijden en prijzen (staan nu live)</h3>
     <form method="post" action="options.php" id="ot-form">
         <?php settings_fields('brink_ad_openingstijden_group'); ?>
         <input type="hidden" name="brink_openingstijden_data" id="brink_openingstijden_data" value="<?php echo esc_attr($data_json); ?>">
         <div id="ot-container" class="ot-builder"></div>
         <div style="margin-top: 20px;"><button type="button" class="button" id="btn-add-day">+ Voeg Nieuw Thema/Dag Toe</button><?php submit_button('Sla Alle Prijzen Op', 'primary', 'submit', false, array('style' => 'margin-left: 10px;')); ?></div>
     </form>
+
+    <hr style="margin:40px 0 30px; max-width:800px;">
+    <h3 id="ot-nieuw">Nieuwe prijzen klaarzetten</h3>
+    <p class="description" style="max-width:800px;">Vul hier de prijzen en tijden in die later ingaan, bijvoorbeeld per 1 januari. Tot de ingangsdatum blijven de huidige prijzen op de site staan; op de ingangsdatum om 0:00 uur worden deze automatisch de huidige prijzen (en wordt de cache geleegd).</p>
+    <?php if ($heeft_nieuw): ?>
+        <div class="notice notice-info inline" style="max-width:780px;"><p>
+            Er staan nieuwe prijzen klaar die ingaan op <strong><?php echo esc_html(date_i18n('l j F Y', strtotime($ingang))); ?></strong>.
+            <?php if ($voorbeeld_url): ?><a href="<?php echo esc_url($voorbeeld_url); ?>" target="_blank" rel="noopener">Voorbeeld bekijken</a> (alleen zichtbaar voor jou als beheerder).<?php endif; ?>
+        </p></div>
+    <?php endif; ?>
+    <form method="post" action="options.php" id="ot-form-nieuw">
+        <?php settings_fields('brink_ad_openingstijden_nieuw_group'); ?>
+        <p><label for="brink_openingstijden_ingang"><strong>Ingangsdatum</strong></label><br>
+            <input type="date" id="brink_openingstijden_ingang" name="brink_openingstijden_ingang" value="<?php echo esc_attr($ingang); ?>" min="<?php echo esc_attr(wp_date('Y-m-d', strtotime('+1 day'))); ?>" required></p>
+        <input type="hidden" name="brink_openingstijden_nieuw" id="brink_openingstijden_nieuw" value="<?php echo esc_attr($heeft_nieuw ? $nieuw_json : $data_json); ?>">
+        <?php if (!$heeft_nieuw): ?><p class="description">De huidige prijzen staan hieronder alvast als startpunt; pas aan wat verandert.</p><?php endif; ?>
+        <div id="ot-container-nieuw" class="ot-builder"></div>
+        <div style="margin-top: 20px;">
+            <button type="button" class="button" id="btn-add-day-nieuw">+ Voeg Nieuw Thema/Dag Toe</button>
+            <?php submit_button('Nieuwe prijzen klaarzetten', 'primary', 'submit', false, array('style' => 'margin-left: 10px;')); ?>
+            <?php if ($heeft_nieuw): ?>
+                <a href="<?php echo esc_url(wp_nonce_url(admin_url('admin.php?page=brink-posting&tab=openingstijden&brink_action=ot_nieuw_weg'), 'brink_admin_action')); ?>" class="button" style="margin-left:10px; color:#b5121b; border-color:#b5121b;" onclick="return confirm('De klaargezette prijzen verwijderen? De huidige prijzen blijven gewoon staan.');">Klaargezette prijzen verwijderen</a>
+            <?php endif; ?>
+        </div>
+    </form>
     <script>
     document.addEventListener('DOMContentLoaded', function() {
-        const hiddenInput = document.getElementById('brink_openingstijden_data'); const container = document.getElementById('ot-container'); let data = JSON.parse(hiddenInput.value || '[]');
-        function render() {
-            container.innerHTML = '';
-            data.forEach((item, dayIndex) => {
-                const card = document.createElement('div'); card.className = 'ot-day-card';
-                let html = `<div class="ot-day-header"><div style="flex:2;"><label style="font-size:11px; color:#666;">Dag / Thema Naam</label><input type="text" class="ot-input" value="${escapeHtml(item.day)}" onchange="updateData(${dayIndex}, 'day', null, this.value)"></div><div style="flex:1;"><label style="font-size:11px; color:#666;">Tijden</label><input type="text" class="ot-input" value="${escapeHtml(item.time)}" onchange="updateData(${dayIndex}, 'time', null, this.value)"></div><div style="display:flex; gap:4px; align-items:flex-end; padding-bottom:1px;"><button type="button" class="button" title="Omhoog" onclick="moveDayUp(${dayIndex})" ${dayIndex === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button" title="Omlaag" onclick="moveDayDown(${dayIndex})" ${dayIndex === data.length - 1 ? 'disabled' : ''}>↓</button><a href="#" class="ot-btn-danger" style="margin-left: 10px; align-self:center;" onclick="removeDay(${dayIndex}); return false;">Verwijder</a></div></div><div><strong style="font-size:12px;">Prijzen / Entree:</strong></div>`;
-                item.prices.forEach((price, priceIndex) => {
-                    html += `<div class="ot-price-row"><div style="flex:2;"><input type="text" class="ot-input" placeholder="Bijv. Paren of Heren" value="${escapeHtml(price.target)}" onchange="updateData(${dayIndex}, 'price_target', ${priceIndex}, this.value)"></div><div style="flex:1;"><input type="text" class="ot-input" placeholder="Bijv. 100€ of Gratis" value="${escapeHtml(price.price)}" onchange="updateData(${dayIndex}, 'price_value', ${priceIndex}, this.value)"></div><div><a href="#" class="ot-btn-danger" onclick="removePrice(${dayIndex}, ${priceIndex}); return false;" title="Verwijder Prijs">✖</a></div></div>`;
-                });
-                html += `<a href="#" class="button ot-btn-add-price" onclick="addPrice(${dayIndex}); return false;">+ Voeg prijsregel toe</a>`;
-                card.innerHTML = html; container.appendChild(card);
-            });
-            hiddenInput.value = JSON.stringify(data);
-        }
-        window.updateData = function(dIdx, field, pIdx, val) {
-            if (field === 'day') data[dIdx].day = val; if (field === 'time') data[dIdx].time = val;
-            if (field === 'price_target') data[dIdx].prices[pIdx].target = val; if (field === 'price_value') data[dIdx].prices[pIdx].price = val;
-            hiddenInput.value = JSON.stringify(data);
-        };
-        window.moveDayUp = function(idx) { if(idx > 0) { const temp = data[idx-1]; data[idx-1] = data[idx]; data[idx] = temp; render(); } };
-        window.moveDayDown = function(idx) { if(idx < data.length - 1) { const temp = data[idx+1]; data[idx+1] = data[idx]; data[idx] = temp; render(); } };
-        window.addDay = function() { data.push({ day: 'Nieuwe Dag', time: '14:00 - 20:00', prices: [{target: 'Paren', price: '0€'}] }); render(); };
-        window.removeDay = function(idx) { if(confirm('Zeker weten?')) { data.splice(idx, 1); render(); } };
-        window.addPrice = function(dIdx) { data[dIdx].prices.push({target: '', price: ''}); render(); };
-        window.removePrice = function(dIdx, pIdx) { data[dIdx].prices.splice(pIdx, 1); render(); };
         function escapeHtml(unsafe) { return (unsafe || '').toString().replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;"); }
-        document.getElementById('btn-add-day').addEventListener('click', addDay); render();
+        // Eén bouwer per formulier (huidig en klaargezet); werkt met data-attributen i.p.v. globale functies.
+        function otBouwer(inputId, containerId, addBtnId) {
+            const hiddenInput = document.getElementById(inputId); const container = document.getElementById(containerId);
+            if (!hiddenInput || !container) return;
+            let data; try { data = JSON.parse(hiddenInput.value || '[]'); } catch (e) { data = []; }
+            if (!Array.isArray(data)) data = [];
+            function bewaar() { hiddenInput.value = JSON.stringify(data); }
+            function render() {
+                container.innerHTML = '';
+                data.forEach((item, dayIndex) => {
+                    item.prices = item.prices || [];
+                    const card = document.createElement('div'); card.className = 'ot-day-card';
+                    let html = `<div class="ot-day-header"><div style="flex:2;"><label style="font-size:11px; color:#666;">Dag / Thema Naam</label><input type="text" class="ot-input" value="${escapeHtml(item.day)}" data-d="${dayIndex}" data-veld="day"></div><div style="flex:1;"><label style="font-size:11px; color:#666;">Tijden</label><input type="text" class="ot-input" value="${escapeHtml(item.time)}" data-d="${dayIndex}" data-veld="time"></div><div style="display:flex; gap:4px; align-items:flex-end; padding-bottom:1px;"><button type="button" class="button" title="Omhoog" data-d="${dayIndex}" data-actie="op" ${dayIndex === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button" title="Omlaag" data-d="${dayIndex}" data-actie="neer" ${dayIndex === data.length - 1 ? 'disabled' : ''}>↓</button><a href="#" class="ot-btn-danger" style="margin-left: 10px; align-self:center;" data-d="${dayIndex}" data-actie="weg">Verwijder</a></div></div><div><strong style="font-size:12px;">Prijzen / Entree:</strong></div>`;
+                    item.prices.forEach((price, priceIndex) => {
+                        html += `<div class="ot-price-row"><div style="flex:2;"><input type="text" class="ot-input" placeholder="Bijv. Paren of Heren" value="${escapeHtml(price.target)}" data-d="${dayIndex}" data-p="${priceIndex}" data-veld="target"></div><div style="flex:1;"><input type="text" class="ot-input" placeholder="Bijv. 100€ of Gratis" value="${escapeHtml(price.price)}" data-d="${dayIndex}" data-p="${priceIndex}" data-veld="price"></div><div><a href="#" class="ot-btn-danger" data-d="${dayIndex}" data-p="${priceIndex}" data-actie="prijs-weg" title="Verwijder Prijs">✖</a></div></div>`;
+                    });
+                    html += `<a href="#" class="button ot-btn-add-price" data-d="${dayIndex}" data-actie="prijs-erbij">+ Voeg prijsregel toe</a>`;
+                    card.innerHTML = html; container.appendChild(card);
+                });
+                bewaar();
+            }
+            container.addEventListener('change', function(e) {
+                const el = e.target; if (!el.dataset.veld) return;
+                const d = +el.dataset.d;
+                if (el.dataset.p !== undefined) data[d].prices[+el.dataset.p][el.dataset.veld] = el.value; else data[d][el.dataset.veld] = el.value;
+                bewaar();
+            });
+            container.addEventListener('click', function(e) {
+                const el = e.target.closest('[data-actie]'); if (!el) return;
+                e.preventDefault();
+                const d = +el.dataset.d;
+                switch (el.dataset.actie) {
+                    case 'op': if (d > 0) { [data[d-1], data[d]] = [data[d], data[d-1]]; } break;
+                    case 'neer': if (d < data.length - 1) { [data[d+1], data[d]] = [data[d], data[d+1]]; } break;
+                    case 'weg': if (!confirm('Zeker weten?')) return; data.splice(d, 1); break;
+                    case 'prijs-erbij': data[d].prices.push({target: '', price: ''}); break;
+                    case 'prijs-weg': data[d].prices.splice(+el.dataset.p, 1); break;
+                }
+                render();
+            });
+            document.getElementById(addBtnId).addEventListener('click', function() { data.push({ day: 'Nieuwe Dag', time: '14:00 - 20:00', prices: [{target: 'Paren', price: '0€'}] }); render(); });
+            render();
+        }
+        otBouwer('brink_openingstijden_data', 'ot-container', 'btn-add-day');
+        otBouwer('brink_openingstijden_nieuw', 'ot-container-nieuw', 'btn-add-day-nieuw');
     });
     </script>
     <?php
@@ -1713,8 +1776,11 @@ function brink_force_webp_conversion_and_seo($attachment_id, $ad_title) {
     require_once(ABSPATH . 'wp-admin/includes/image.php'); 
     $file_path = get_attached_file($attachment_id);
     if (!$file_path) return;
+    // v5.18.1: oude JPG/PNG-formaten onthouden; na geslaagde WebP-omzetting wissen (anders blijven ze verweesd staan)
+    $oude_meta = wp_get_attachment_metadata($attachment_id);
+    $oude_map  = dirname($file_path);
 
-    $ext = pathinfo($file_path, PATHINFO_EXTENSION); 
+    $ext = pathinfo($file_path, PATHINFO_EXTENSION);
     $dir = dirname($file_path);
     
     // Unieke, strakke bestandsnaam (zonder ID's)
@@ -1755,7 +1821,29 @@ function brink_force_webp_conversion_and_seo($attachment_id, $ad_title) {
         wp_update_post(array('ID' => $attachment_id, 'post_mime_type' => 'image/webp'));
         $attach_data = wp_generate_attachment_metadata($attachment_id, $webp_file); 
         wp_update_attachment_metadata($attachment_id, $attach_data);
-        if (file_exists($webp_file) && $webp_file !== $new_path) @unlink($new_path);
+        if (file_exists($webp_file) && $webp_file !== $new_path) {
+            @unlink($new_path);
+            brink_fp_wis_oude_formaten($oude_map, $oude_meta, $attachment_id);
+        }
+    }
+}
+
+// v5.18.1: wist tussenformaten en het origineel (bij -scaled) van vóór de WebP-omzetting.
+// Bestanden die in de nieuwe metadata staan blijven altijd staan.
+function brink_fp_wis_oude_formaten($map, $oude_meta, $attachment_id) {
+    if (empty($oude_meta) || !is_array($oude_meta)) return;
+    $namen = !empty($oude_meta['sizes']) ? wp_list_pluck($oude_meta['sizes'], 'file') : array();
+    if (!empty($oude_meta['original_image'])) $namen[] = $oude_meta['original_image'];
+
+    $nieuw  = wp_get_attachment_metadata($attachment_id);
+    $houden = array(wp_basename(get_attached_file($attachment_id)));
+    if (!empty($nieuw['sizes'])) $houden = array_merge($houden, wp_list_pluck($nieuw['sizes'], 'file'));
+
+    foreach (array_unique($namen) as $naam) {
+        $naam = wp_basename($naam);
+        if (in_array($naam, $houden, true)) continue;
+        $pad = trailingslashit($map) . $naam;
+        if (is_file($pad)) wp_delete_file($pad);
     }
 }
 
@@ -1915,8 +2003,13 @@ function brink_frontend_ad_form() {
         $location = sanitize_text_field($_POST['ad_location']);
         $content = wp_kses_post($_POST['ad_content']); 
         $category = intval($_POST['ad_category']);
-        
+        // BEVEILIGING (v5.18.2): alleen categorieën die de beheerder voor advertenties toestaat.
+        if (!empty($allowed_cats) && !in_array($category, array_map('intval', explode(',', $allowed_cats)), true)) $errors[] = "Kies een geldige categorie.";
+
         $is_update = ($_POST['mystique_action'] === 'update_ad');
+        // BEVEILIGING (v5.18.2): bijwerken mag alleen met een geldige bewerk-link (token). Het id komt
+        // uit die gecontroleerde link, nooit uit $_POST: anders kon iedere bezoeker elke pagina overschrijven.
+        if ($is_update && !$edit_mode) $errors[] = "Bewerk-link ongeldig of verlopen.";
         
         // E-mail Blacklist Beveiliging Check (V5.13.7)
         $banned_emails_raw = get_option('brink_ad_banned_emails', '');
@@ -1962,7 +2055,7 @@ function brink_frontend_ad_form() {
         }
 
         if (empty($errors)) {
-            $post_id = $is_update ? intval($_POST['edit_post_id']) : 0;
+            $post_id = $is_update ? $edit_post_id : 0;
             $post_data = array('post_title' => $title, 'post_content' => $content, 'post_category' => array($category), 'post_type' => 'post');
             
             if ($is_update) { 
@@ -2156,6 +2249,8 @@ function brink_frontend_ervaringen_form() {
 
     if (isset($_POST['mystique_action']) && ($_POST['mystique_action'] === 'submit_ervaring' || $_POST['mystique_action'] === 'update_ervaring')) {
         if (!isset($_POST['mystique_erv_nonce']) || !wp_verify_nonce($_POST['mystique_erv_nonce'], 'submit_ervaring')) $errors[] = "Sessie verlopen.";
+        // BEVEILIGING (v5.18.2): bijwerken alleen met een geldige bewerk-link (zie advertentieformulier).
+        if ($_POST['mystique_action'] === 'update_ervaring' && !$edit_mode) $errors[] = "Bewerk-link ongeldig of verlopen.";
         if (!empty($_POST['mystique_hp_field'])) die("Spam blokkade.");
         if (!brink_fp_rate_limit_check('ervaring', 5, 300)) $errors[] = "Je hebt te vaak achter elkaar een formulier verstuurd. Probeer het over een paar minuten opnieuw.";
         if ($_POST['mystique_action'] === 'submit_ervaring' && !empty($turnstile_secret)) {
@@ -2178,7 +2273,7 @@ function brink_frontend_ervaringen_form() {
         if (empty($ervaring_cat)) $errors[] = "Systeemfout: Beheerder heeft categorie niet ingesteld.";
 
         if (empty($errors)) {
-            $is_update = ($_POST['mystique_action'] === 'update_ervaring'); $post_id = $is_update ? intval($_POST['edit_post_id']) : 0;
+            $is_update = ($_POST['mystique_action'] === 'update_ervaring'); $post_id = $is_update ? $edit_post_id : 0;
             $post_data = array('post_title' => $title, 'post_content' => $content, 'post_category' => array($ervaring_cat), 'post_type' => 'post');
             if ($is_update) { $post_data['ID'] = $post_id; $post_data['post_status'] = 'pending'; wp_update_post($post_data); } 
             else { $post_data['post_status'] = 'pending'; $post_id = wp_insert_post($post_data, true); $token = wp_generate_password(32, false); update_post_meta($post_id, 'delete_token', $token); brink_log_stat('ervaring'); }
@@ -2419,10 +2514,102 @@ function brink_frontend_inschrijving_form() {
 add_shortcode('mystique_inschrijfformulier', 'brink_frontend_inschrijving_form');
 
 // ==========================================
+// 7D. OPENINGSTIJDEN & PRIJZEN: VOORUIT KLAARZETTEN (v5.18.0)
+// ==========================================
+
+/**
+ * Schoon de openingstijden-JSON op: alleen dag, tijd en prijsregels als platte tekst.
+ * Ongeldige invoer laat de bestaande waarde staan in plaats van alles te wissen.
+ */
+function brink_fp_ot_sanitize($waarde) {
+    // options.php heeft de invoer al ge-unslasht; nogmaals unslashen zou \" in de JSON slopen.
+    $items = json_decode((string) $waarde, true);
+    if (!is_array($items)) {
+        if (function_exists('add_settings_error')) add_settings_error('brink_openingstijden_data', 'ot_ongeldig', 'De prijzen konden niet worden gelezen en zijn niet opgeslagen. Probeer het opnieuw.');
+        $optie = (false !== strpos(current_filter(), 'brink_openingstijden_nieuw')) ? 'brink_openingstijden_nieuw' : 'brink_openingstijden_data';
+        return get_option($optie, '');
+    }
+    $schoon = array();
+    foreach ($items as $item) {
+        if (!is_array($item)) continue;
+        $prijzen = array();
+        foreach ((array) ($item['prices'] ?? array()) as $prijs) {
+            if (!is_array($prijs)) continue;
+            $prijzen[] = array('target' => sanitize_text_field($prijs['target'] ?? ''), 'price' => sanitize_text_field($prijs['price'] ?? ''));
+        }
+        $schoon[] = array('day' => sanitize_text_field($item['day'] ?? ''), 'time' => sanitize_text_field($item['time'] ?? ''), 'prices' => $prijzen);
+    }
+    return wp_json_encode($schoon);
+}
+
+/**
+ * Ingangsdatum: alleen JJJJ-MM-DD in de toekomst; plant meteen de automatische wissel in.
+ */
+function brink_fp_ot_sanitize_ingang($waarde) {
+    $datum = sanitize_text_field((string) $waarde);
+    $d = DateTime::createFromFormat('!Y-m-d', $datum, wp_timezone());
+    if (!$d || $d->format('Y-m-d') !== $datum || $datum <= wp_date('Y-m-d')) {
+        if (function_exists('add_settings_error')) add_settings_error('brink_openingstijden_ingang', 'ot_datum', 'Kies een ingangsdatum die na vandaag ligt. De nieuwe prijzen zijn niet klaargezet.');
+        return get_option('brink_openingstijden_ingang', '');
+    }
+    wp_clear_scheduled_hook('brink_fp_ot_wissel');
+    wp_schedule_single_event($d->getTimestamp(), 'brink_fp_ot_wissel');
+    return $datum;
+}
+
+/** Klaargezette prijzen weghalen (de huidige blijven staan). */
+function brink_fp_ot_nieuw_wissen() {
+    delete_option('brink_openingstijden_nieuw');
+    delete_option('brink_openingstijden_ingang');
+    wp_clear_scheduled_hook('brink_fp_ot_wissel');
+}
+
+/**
+ * Maak de klaargezette prijzen de huidige als de ingangsdatum bereikt is.
+ * Draait via de geplande taak om 0:00 uur, en als vangnet ook bij een gewoon verzoek.
+ */
+function brink_fp_ot_wissel() {
+    $ingang = get_option('brink_openingstijden_ingang', '');
+    $nieuw  = get_option('brink_openingstijden_nieuw', '');
+    if ('' === $ingang || '' === $nieuw || wp_date('Y-m-d') < $ingang) return;
+    update_option('brink_openingstijden_data', $nieuw);
+    brink_fp_ot_nieuw_wissen();
+    if (function_exists('spinupwp_purge_site')) spinupwp_purge_site();
+    // Andere plugins (cache legen, SEO-gegevens) kunnen hierop reageren.
+    do_action('brink_fp_openingstijden_gewijzigd');
+}
+add_action('brink_fp_ot_wissel', 'brink_fp_ot_wissel');
+add_action('init', function () {
+    $ingang = get_option('brink_openingstijden_ingang', '');
+    if ('' !== $ingang && wp_date('Y-m-d') >= $ingang) brink_fp_ot_wissel();
+});
+
+/** URL van de (eerste) pagina met de prijzen-shortcode, voor de voorbeeldknop. */
+function brink_fp_ot_pagina_url() {
+    $id = get_transient('brink_fp_ot_pagina');
+    if (false === $id) {
+        global $wpdb;
+        $id = (int) $wpdb->get_var("SELECT ID FROM {$wpdb->posts} WHERE post_status = 'publish' AND post_type IN ('page','post') AND post_content LIKE '%[openingstijden_prijzen%' LIMIT 1");
+        if (!$id) $id = (int) $wpdb->get_var("SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_elementor_data' WHERE p.post_status = 'publish' AND p.post_type IN ('page','post') AND m.meta_value LIKE '%openingstijden_prijzen%' LIMIT 1");
+        set_transient('brink_fp_ot_pagina', $id, DAY_IN_SECONDS);
+    }
+    return $id ? get_permalink($id) : '';
+}
+
+/** Welke prijzen toont de shortcode: de huidige, of voor een beheerder in de voorbeeldweergave de klaargezette. */
+function brink_fp_ot_te_tonen() {
+    if (isset($_GET['brink_ot_voorbeeld']) && current_user_can('manage_options')) {
+        $nieuw = get_option('brink_openingstijden_nieuw', '');
+        if ('' !== $nieuw) return $nieuw;
+    }
+    return get_option('brink_openingstijden_data');
+}
+
+// ==========================================
 // 7E. FRONTEND SHORTCODE: OPENINGSTIJDEN & PRIJZEN
 // ==========================================
 function brink_frontend_openingstijden() {
-    $data = get_option('brink_openingstijden_data');
+    $data = brink_fp_ot_te_tonen();
     if (empty($data)) return '';
     $items = json_decode($data, true);
     if (!is_array($items) || empty($items)) return '';
@@ -2685,10 +2872,10 @@ function brink_fp_uninstall() {
         'brink_ad_verify_email_subject', 'brink_ad_verify_email_body',
         'brink_turnstile_sitekey', 'brink_turnstile_secret', 'brink_ad_placeholder_image', 'brink_ad_bump_enabled', 'brink_ad_bump_limit',
         'brink_ad_banned_emails', 'brink_ad_email_verification_enabled',
-        'brink_openingstijden_data', 'brink_fp_db_version',
+        'brink_openingstijden_data', 'brink_openingstijden_nieuw', 'brink_openingstijden_ingang', 'brink_fp_db_version',
         'brink_ad_image_max_width', 'brink_ad_gallery_max_images', 'brink_fp_weekly_digest_enabled', 'brink_openingstijden_views',
     );
     foreach ($brink_fp_options as $brink_fp_option) {
         delete_option($brink_fp_option);
     }
-}
+}
